@@ -1,0 +1,10 @@
+FROM debian:trixie-slim
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build dpkg-dev file pkg-config \
+        libglib2.0-dev libevdev-dev libudev-dev bluez \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+ENV HOME=/tmp

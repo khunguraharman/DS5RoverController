@@ -1,0 +1,5 @@
+/build/
+/CMakeUserPresets.json
+/build-pi-packages/
+/build-pi-*-ninja/
+.vscode/
