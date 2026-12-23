@@ -1,4 +1,5 @@
 #pragma once
+#include "drive.hpp"
 #include <linux/input.h>
 #include <algorithm>
 #include <cmath>
@@ -9,12 +10,21 @@
 class Controls {
     std::map<int, int> previous;
     std::ostream& out;
+    bool brake = false;
+    bool armed = false;
 
 public:
     explicit Controls(std::ostream& stream) : out(stream) {}
 
+    Drive drive() {
+        int forward = previous[ABS_RZ], reverse = previous[ABS_Z], x = previous[ABS_X];
+        if (!forward && !reverse && !x && !brake) armed = true;
+        return armed ? mix(forward, reverse, x, brake) : Drive{};
+    }
+
     void event(int type, int code, int value, int low = 0, int high = 255) {
         if (type == EV_KEY) {
+            if (code == BTN_SOUTH) brake = value != 0;
             static const std::map<int, std::string> names{
                 {BTN_SOUTH,"Cross"}, {BTN_EAST,"Circle"}, {BTN_NORTH,"Triangle"},
                 {BTN_WEST,"Square"}, {BTN_TL,"L1"}, {BTN_TR,"R1"},

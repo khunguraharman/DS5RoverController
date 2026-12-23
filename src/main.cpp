@@ -1,5 +1,6 @@
 #include "bluetooth.hpp"
 #include "controls.hpp"
+#include "motors.hpp"
 #include <gio/gio.h>
 #include <libevdev/libevdev.h>
 #include <libudev.h>
@@ -8,6 +9,7 @@
 #include <unistd.h>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <cerrno>
 #include <memory>
 
@@ -41,7 +43,10 @@ static int openPad() {
             int product = libevdev_get_id_product(pad);
             if (libevdev_get_id_vendor(pad) == 0x054c &&
                 (product == 0x0ce6 || product == 0x0df2) &&
-                libevdev_has_event_code(pad, EV_ABS, ABS_RZ)) return fd;
+                libevdev_has_event_code(pad, EV_ABS, ABS_RZ) &&
+                libevdev_has_event_code(pad, EV_ABS, ABS_Z) &&
+                libevdev_has_event_code(pad, EV_ABS, ABS_X) &&
+                libevdev_has_event_code(pad, EV_KEY, BTN_SOUTH)) return fd;
             libevdev_free(pad);
             pad = nullptr;
         }
@@ -50,7 +55,9 @@ static int openPad() {
     return -1;
 }
 
-static void monitor(int fd) {
+static void monitor(int fd, const char* chip) {
+    std::unique_ptr<Motors> motors;
+    if (chip) motors = std::make_unique<Motors>(chip);
     Controls controls(std::cout);
     auto axis = [&](int code, int value) {
         if (auto a = libevdev_get_abs_info(pad, code))
@@ -58,6 +65,7 @@ static void monitor(int fd) {
     };
     for (int code : {ABS_X, ABS_Z, ABS_RZ})
         axis(code, libevdev_get_event_value(pad, EV_ABS, code));
+    controls.event(EV_KEY, BTN_SOUTH, libevdev_get_event_value(pad, EV_KEY, BTN_SOUTH));
     pollfd descriptor{fd, POLLIN, 0};
     unsigned flags = LIBEVDEV_READ_FLAG_NORMAL;
     while (!stopped) {
@@ -66,12 +74,16 @@ static void monitor(int fd) {
         int rc = libevdev_next_event(pad, flags, &e);
         if (rc == -EAGAIN) {
             flags = LIBEVDEV_READ_FLAG_NORMAL;
-            if (poll(&descriptor, 1, 100) < 0 && errno != EINTR) break;
+            if (motors) motors->command(controls.drive());
+            if (poll(&descriptor, 1, motors ? 20 : 100) < 0 && errno != EINTR) break;
             if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
             continue;
         }
         if (rc < 0) break;
-        if (rc == LIBEVDEV_READ_STATUS_SYNC) flags = LIBEVDEV_READ_FLAG_SYNC;
+        if (rc == LIBEVDEV_READ_STATUS_SYNC) {
+            if (motors) break; // Reopen and require neutral after dropped events.
+            flags = LIBEVDEV_READ_FLAG_SYNC;
+        }
         if (e.type == EV_KEY) controls.event(e.type, e.code, e.value);
         if (e.type == EV_ABS) axis(e.code, e.value);
     }
@@ -79,9 +91,17 @@ static void monitor(int fd) {
     pad = nullptr;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
+    const char* chip = nullptr;
+    if (argc > 1 && std::string(argv[1]) == "--drive") {
+        chip = std::getenv("ROVER_GPIOCHIP");
+        if (!chip) chip = "/dev/gpiochip0";
+        ++argv;
+        --argc;
+        std::cout << "Drive enabled. Center stick and release triggers and Cross to arm.\n";
+    }
     if (argc > 2 || (argc == 2 && !g_regex_match_simple("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", argv[1], G_REGEX_DEFAULT, G_REGEX_MATCH_DEFAULT))) {
-        std::cerr << "Usage: DS5RoverController [controller-bluetooth-address]\n";
+        std::cerr << "Usage: DS5RoverController [--drive] [controller-bluetooth-address]\n";
         return 2;
     }
     std::signal(SIGINT, [](int){ stopped = 1; });
@@ -95,7 +115,7 @@ int main(int argc, char** argv) {
             if (fd >= 0) {
                 stopDiscovery();
                 std::cout << "DualSense ready. Press Ctrl+C to quit.\n";
-                monitor(fd);
+                monitor(fd, chip);
                 close(fd);
                 if (!stopped) std::cout << "Controller disconnected. Waiting to reconnect.\n";
             } else bluetoothTick(argv[1]);
@@ -104,4 +124,7 @@ int main(int argc, char** argv) {
         g_usleep(20000);
     }
     stopDiscovery();
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }
